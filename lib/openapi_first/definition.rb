@@ -3,6 +3,7 @@
 require_relative 'path_template'
 require_relative 'builder'
 require 'forwardable'
+require 'did_you_mean'
 
 module OpenapiFirst
   # Represents an OpenAPI API Description document
@@ -31,9 +32,31 @@ module OpenapiFirst
       @config = config
       yield @config if block_given?
       @config.freeze
-      @router = Builder.build_router(contents, filepath:, config:)
+      builder = Builder.new(contents, filepath:, config:)
+      @router = builder.router
       @resolved = contents
-      @paths = @router.routes.map(&:path).to_a.uniq # TODO: Refactor
+      @operations = builder.operations
+      @paths = @operations.map(&:path).uniq.freeze
+      @operations_by_id = @operations.select(&:operation_id).group_by(&:operation_id).transform_values(&:freeze).freeze
+      check_duplicated_operation_ids(@operations_by_id)
+    end
+
+    # Returns all operations of this API description.
+    # @return [Array<Operation>]
+    attr_reader :operations
+
+    # Looks up an operation by its operationId.
+    # @param operation_id [String, Symbol] An operationId present in this API description.
+    # @return [Operation] The operation with this operationId.
+    # @raise [ArgumentError] if no operation has this operationId.
+    # @raise [Error] if more than one operation has this operationId.
+    def operation(operation_id)
+      operations = @operations_by_id.fetch(operation_id.to_s) do
+        raise ArgumentError, unknown_operation_message(operation_id.to_s)
+      end
+      raise Error, duplicated_operation_id_message(operation_id.to_s, operations) if operations.size > 1
+
+      operations.first
     end
 
     # Returns a new Definition of the same document whose configuration is a child of this one's.
@@ -86,11 +109,9 @@ module OpenapiFirst
     # @param params [Hash] Path-parameter values keyed by name (String or Symbol).
     # @return [String] The resolved path (e.g. "/pets/42").
     # @raise [ArgumentError] if the operationId is not found or a required path parameter is missing.
+    # @raise [Error] if more than one operation has this operationId.
     def path_for(params = {}, operation_id:)
-      request_def = routes.lazy.flat_map(&:requests).find { |r| r.operation_id == operation_id.to_s }
-      raise ArgumentError, "Operation #{operation_id.inspect} is not defined in #{key}." unless request_def
-
-      PathTemplate.expand(request_def.path) do |name|
+      PathTemplate.expand(operation(operation_id).path) do |name|
         params.fetch(name.to_sym) do
           params.fetch(name) do
             raise ArgumentError, "Missing path parameter #{name.inspect} for operation #{operation_id.inspect}."
@@ -151,6 +172,28 @@ module OpenapiFirst
     end
 
     private
+
+    def check_duplicated_operation_ids(operations_by_id)
+      operations_by_id.each do |operation_id, operations|
+        warn duplicated_operation_id_message(operation_id, operations) if operations.size > 1
+      end
+    end
+
+    def duplicated_operation_id_message(operation_id, operations)
+      routes = operations.map { "#{_1.request_method} #{_1.path}" }.join(' and ')
+      "operationId #{operation_id.inspect} is used for #{routes} in #{key}. operationIds must be unique."
+    end
+
+    def unknown_operation_message(operation_id)
+      defined_ids = @operations_by_id.keys
+      message = "Operation #{operation_id.inspect} is not defined in #{key}."
+      suggestions = ::DidYouMean::SpellChecker.new(dictionary: defined_ids).correct(operation_id)
+      message << if suggestions.any?
+                   " Did you mean #{suggestions.map(&:inspect).join(' or ')}?"
+                 else
+                   " Defined operationIds are: #{defined_ids.join(', ')}."
+                 end
+    end
 
     def match_route(request, path_template, params:)
       request_method = request.request_method

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added: `OpenapiFirst::Operation` represents one OpenAPI operation, one path and HTTP method. It has `operation_id`, `path`, `request_method`. `Definition#operations` returns all operations and `Definition#operation(operation_id)` looks one up by operationId. It raises an `ArgumentError` for an unknown operationId.
+- Changed: `ValidatedRequest#operation` and `RequestDefinition#operation` return an `OpenapiFirst::Operation` instead of the raw operation Hash. The Operation supports the common Hash readers `[]`, `dig`, `fetch`, and `key?`, so reads like `request.operation['security']` keep working. Other Hash methods such as `each` or `to_h` are not supported.
+- Changed: Loading an API description in which operations share an `operationId` warns; `Definition#operation` raises an `OpenapiFirst::Error` for such an operationId. The Sinatra extension no longer raises when loading, only when an `operation` route uses such an operationId.
+
 ## 4.5.1
 
 - Fix: Multipart file uploads validate with an `ActionDispatch::Request` (Rails), including file parts that the `encoding` declares as JSON and nested multipart fields named `tempfile`.
